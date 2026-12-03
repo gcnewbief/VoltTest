@@ -67,11 +67,12 @@ except urllib.error.HTTPError:
         "tag_name": tag,
         "name": f"VoltCheck {tag}",
         "body": ("Battery drain-test & health monitor for Windows.\n\n"
-                 "- Update check now says 'up to date' instead of staying blank\n"
-                 "- Dual-battery machines list every pack's model number\n"
-                 "- Health is a 4-tier scale (green / light green / orange / "
-                 "red): normal wear at 65-90% no longer triggers a CAUTION "
-                 "verdict, warnings start below 65%\n\n"
+                 "- No more 'charge circuit fault' warnings at >=98% - a flat\n"
+                 "  percentage near full is normal top-off behaviour\n"
+                 "- Second-battery graph line is now purple, clearly distinct\n"
+                 "  from the first pack's green\n"
+                 "- Graph legends moved to the outside top corners so they\n"
+                 "  never cover the traces\n\n"
                  "Portable exe - no Python required. `VoltCheck.exe --demo` "
                  "runs a simulated drain."),
         "draft": False,

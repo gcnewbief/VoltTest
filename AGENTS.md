@@ -73,3 +73,11 @@ Drive it headless-ish: create `App(demo=True)`, `app.state('zoomed')` or
 `PIL.ImageGrab.grab()`. Demo mode simulates TWO packs so dual-battery paths
 are always exercised. For single-battery UI, call `_refresh_stats` with a
 hand-made `LiveReading`/`Sample`.
+
+## Conventions / TODO pointers
+
+Shared standards live in `..\app-conventions\` (`theme.md`,
+`update-check.md`, `release-flow.md`).
+
+- This app is the **reference implementation** for the theme and the
+  hardened update check — if the convention evolves, sync it back here.

@@ -40,7 +40,7 @@ from matplotlib.figure import Figure
 # ---------------------------------------------------------------- constants
 
 APP_NAME = "VoltCheck"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 GITHUB_REPO = "gcnewbief/VoltTest"   # releases feed for the update check
 SAMPLE_MS = 2000               # poll interval
 GRAPH_MAX_POINTS = 5400        # ~3h of data at 2s
@@ -54,6 +54,7 @@ GREEN_DIM = "#1b5e20"
 LIME      = "#9ccc65"           # light green - "worn but fine" health tier
 TEAL      = "#69f0ae"
 BLUE      = "#40c4ff"
+PURPLE    = "#b388ff"           # second-battery line - distinct from B1 green
 TEXT      = "#d9ffe4"
 TEXT_DIM  = "#6f8f76"
 ORANGE    = "#ffab40"
@@ -81,6 +82,8 @@ DROP_FAULT_PCT = 3            # % drop per sample that suggests a dead cell
 SPIKE_W = 55                  # sustained discharge rate worth flagging (W)
 LOW_BATT_PCT = 10             # below this, % drops are normal — no dead-cell
                             # faults; during a test the report auto-saves here
+CHARGE_STALL_PCT = 98         # at/above this %, no gain while "charging" is
+                            # normal top-off behaviour - no stall fault
 
 APP_DIR = os.path.dirname(os.path.abspath(sys.argv[0] if getattr(sys, "frozen", False) else __file__))
 LOG_DIR = os.path.join(APP_DIR, "logs")
@@ -532,13 +535,14 @@ def _svg_chart(samples: list[Sample], w=920, h=260) -> str:
     # charge % line - or one line per pack on dual-battery machines
     dual = any(s.pack_pcts for s in samples)
     if dual:
-        for j, (col, lbl) in enumerate(((GREEN, "B1"), (TEAL, "B2"))):
+        for j, (col, lbl) in enumerate(((GREEN, "B1"), (PURPLE, "B2"))):
             pts = " ".join(f"{x(s.ts):.1f},{yp(s.pack_pcts[j]):.1f}"
                            for s in samples
                            if len(s.pack_pcts) > j and s.pack_pcts[j] >= 0)
             parts.append(f'<polyline points="{pts}" fill="none" stroke="{col}" '
                          f'stroke-width="1.8"/>')
-            parts.append(f'<text x="{pad_l+10}" y="{pad_t+12+j*14}" fill="{col}" '
+            # legend in the top margin, not over the traces
+            parts.append(f'<text x="{pad_l+10+j*46}" y="{pad_t-8}" fill="{col}" '
                          f'font-size="10">&#8212; {lbl}</text>')
     else:
         pts = " ".join(f"{x(s.ts):.1f},{yp(s.percent):.1f}" for s in samples)
@@ -569,9 +573,9 @@ def _svg_chart(samples: list[Sample], w=920, h=260) -> str:
     for s in flips:
         parts.append(f'<circle cx="{x(s.ts):.1f}" cy="{yr(abs(s.rate_mw)):.1f}" '
                      f'r="3" fill="{TEXT}"/>')
-    parts.append(f'<text x="{w-pad_r-6}" y="{pad_t+12}" fill="{BLUE}" font-size="10" '
+    parts.append(f'<text x="{w-pad_r-82}" y="{pad_t-8}" fill="{BLUE}" font-size="10" '
                  f'text-anchor="end">&#8212; discharge ({rmax//1000}W max)</text>')
-    parts.append(f'<text x="{w-pad_r-6}" y="{pad_t+26}" fill="{ORANGE}" font-size="10" '
+    parts.append(f'<text x="{w-pad_r-6}" y="{pad_t-8}" fill="{ORANGE}" font-size="10" '
                  f'text-anchor="end">&#8212; charge</text>')
     parts.append('</svg>')
     return "".join(parts)
@@ -876,22 +880,27 @@ class App(ctk.CTk):
         self.ax.set_ylabel("Charge %", color=GREEN, fontsize=9)
         self.ax2.set_ylabel("Power W", color=BLUE, fontsize=9)
         self.ax.grid(True, color=GRID, linewidth=0.6)
-        self.ax.set_title("Charge / discharge", color=TEXT_DIM, fontsize=10, loc="left")
-        self.fig.tight_layout(pad=1.2)
+        self.ax.set_title("Charge / discharge", color=TEXT_DIM, fontsize=10,
+                          loc="center")
         (self.line_pct,) = self.ax.plot([], [], color=GREEN, lw=1.6)
         (self.line_rate,) = self.ax2.plot([], [], color=BLUE, lw=0.9, alpha=0.65)
         (self.line_chg,) = self.ax2.plot([], [], color=ORANGE, lw=0.9, alpha=0.75)
+        # legends hug the outside top corners so they never cover the traces
         self.ax2.legend([self.line_rate, self.line_chg],
-                        ["discharging", "charging"], loc="upper right",
+                        ["discharging", "charging"], loc="lower right",
+                        bbox_to_anchor=(1.0, 1.0), borderaxespad=0.2,
                         fontsize=7, facecolor=PANEL_ALT, edgecolor=BORDER,
                         labelcolor=TEXT_DIM)
         (self.line_b1,) = self.ax.plot([], [], color=GREEN, lw=1.6)
-        (self.line_b2,) = self.ax.plot([], [], color=TEAL, lw=1.6)
+        (self.line_b2,) = self.ax.plot([], [], color=PURPLE, lw=1.6)
         self.legend_batt = self.ax.legend(
             [self.line_b1, self.line_b2], ["B1", "B2"], loc="lower left",
+            bbox_to_anchor=(0.0, 1.0), borderaxespad=0.2,
             fontsize=7, facecolor=PANEL_ALT, edgecolor=BORDER,
             labelcolor=TEXT_DIM)
         self.legend_batt.set_visible(False)
+        # run after the outside legends exist so it reserves room for them
+        self.fig.tight_layout(pad=1.2)
         self.anom_scatter = self.ax.scatter([], [], color=RED, s=18, zorder=5)
         self.trans_scatter = self.ax2.scatter([], [], color=TEXT, s=14, zorder=5)
         self.canvas = FigureCanvasTkAgg(self.fig, master=graphf)
@@ -1259,7 +1268,7 @@ class App(ctk.CTk):
             if s.plugged != prev.plugged:
                 self._log("info", "AC adapter " + ("connected" if s.plugged else "removed"),
                           ts=s.ts)
-        if s.charging:
+        if s.charging and s.percent < CHARGE_STALL_PCT:
             if self.charge_stall_since == 0:
                 self.charge_stall_since = s.ts
                 self._stall_base = s.percent
@@ -1324,7 +1333,7 @@ class App(ctk.CTk):
         t0 = ss[0].ts
         x = [(s.ts - t0) / 60 for s in ss]
         # dual-battery machines: the left axis swaps the aggregate % line
-        # for one line per pack (B1 green / B2 teal) with a legend
+        # for one line per pack (B1 green / B2 purple) with a legend
         if any(s.pack_pcts for s in ss):
             self.line_pct.set_data([], [])
             for j, line in enumerate((self.line_b1, self.line_b2)):
