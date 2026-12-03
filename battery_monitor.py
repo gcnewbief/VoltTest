@@ -40,7 +40,7 @@ from matplotlib.figure import Figure
 # ---------------------------------------------------------------- constants
 
 APP_NAME = "VoltCheck"
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.4.0"
 GITHUB_REPO = "gcnewbief/VoltTest"   # releases feed for the update check
 SAMPLE_MS = 2000               # poll interval
 GRAPH_MAX_POINTS = 5400        # ~3h of data at 2s
@@ -51,6 +51,7 @@ PANEL_ALT = "#0c110c"
 BORDER    = "#1d2b1d"
 GREEN     = "#00e676"
 GREEN_DIM = "#1b5e20"
+LIME      = "#9ccc65"           # light green - "worn but fine" health tier
 TEAL      = "#69f0ae"
 BLUE      = "#40c4ff"
 TEXT      = "#d9ffe4"
@@ -59,8 +60,23 @@ ORANGE    = "#ffab40"
 RED       = "#ff5252"
 GRID      = "#1c281c"
 
-HEALTH_GOOD = 90.0
-HEALTH_WORN = 60.0
+HEALTH_GOOD = 90.0            # >= green: excellent
+HEALTH_FAIR = 65.0            # >= light green: normal wear, nothing to flag
+HEALTH_WORN = 40.0            # >= orange: worn, worth watching; below = red
+
+
+def _health_color(h: float) -> str:
+    """4-tier health colour. Unknown (<0) renders dim; >=90 green,
+    >=65 light green, >=40 orange, below that red."""
+    if h < 0:
+        return TEXT_DIM
+    if h >= HEALTH_GOOD:
+        return GREEN
+    if h >= HEALTH_FAIR:
+        return LIME
+    if h >= HEALTH_WORN:
+        return ORANGE
+    return RED
 DROP_FAULT_PCT = 3            # % drop per sample that suggests a dead cell
 SPIKE_W = 55                  # sustained discharge rate worth flagging (W)
 LOW_BATT_PCT = 10             # below this, % drops are normal — no dead-cell
@@ -286,8 +302,11 @@ def fetch_static_info() -> StaticInfo:
     wmi = _fetch_static_wmi()  # fill gaps (BatteryStaticData when present)
     if not info.design_mwh and wmi.get("designed"):
         info.design_mwh = sum(int(x) for x in wmi["designed"] if x)
-    if not info.name and wmi.get("win_name"):
-        info.name = " + ".join(str(x) for x in wmi["win_name"] if x)
+    win_names = [str(x).strip() for x in (wmi.get("win_name") or []) if x]
+    # powercfg can list fewer packs than WMI sees - join the fuller list so
+    # every installed pack's model shows
+    if win_names and (not info.name or len(win_names) > len(info.batteries)):
+        info.name = " + ".join(win_names)
     if not info.manufacturer and wmi.get("mfg"):
         info.manufacturer = str(wmi["mfg"][0]).strip()
     if not info.serial and wmi.get("serial"):
@@ -318,7 +337,7 @@ class DemoBattery:
         self.pack_pcts: tuple = ()
 
     def static(self) -> StaticInfo:
-        return StaticInfo(name="DemoCell X1", manufacturer="VoltCheck Sim",
+        return StaticInfo(name="DemoCell X1 + DemoCell S2", manufacturer="VoltCheck Sim",
                           serial="SIM-0001", chemistry="Li-ion",
                           design_mwh=56000, full_charge_mwh=48000,
                           cycle_count="312",
@@ -570,7 +589,7 @@ def generate_report(rec: Recorder, st: StaticInfo, demo: bool) -> str:
     avg_w = (sum(-s.rate_mw for s in discharged) / len(discharged) / 1000) if discharged else 0
     drain_per_hr = ((pct_first - pct_last) / (dur / 3600)) if dur > 60 else 0
     health = st.health_pct
-    h_color = GREEN if health < 0 or health >= HEALTH_GOOD else (ORANGE if health >= HEALTH_WORN else RED)
+    h_color = _health_color(health)
     faults = [e for e in rec.events if e.level == "fault"]
     warns = [e for e in rec.events if e.level == "warn"]
     verdict, v_color = ("PASS — no anomalies detected", GREEN)
@@ -578,8 +597,10 @@ def generate_report(rec: Recorder, st: StaticInfo, demo: bool) -> str:
         verdict, v_color = "FAIL — battery health critically low, replacement recommended", RED
     elif faults:
         verdict, v_color = f"FAIL — {len(faults)} fault(s) detected (possible dead cell / gauge fault)", RED
-    elif warns or (health >= 0 and health < HEALTH_GOOD):
-        verdict, v_color = "CAUTION — battery shows wear or warnings, monitor closely", ORANGE
+    elif warns or (health >= 0 and health < HEALTH_FAIR):
+        verdict, v_color = "CAUTION — battery is noticeably worn or warnings were recorded", ORANGE
+    elif health >= 0 and health < HEALTH_GOOD:
+        verdict, v_color = "PASS — battery shows normal wear", LIME
 
     def card(title, value, color=TEXT):
         return (f'<div class="card"><div class="ct">{html.escape(title)}</div>'
@@ -595,7 +616,7 @@ def generate_report(rec: Recorder, st: StaticInfo, demo: bool) -> str:
     if len(st.batteries) > 1:
         for i, b in enumerate(st.batteries, 1):
             bh = (b["full_charge_mwh"] / b["design_mwh"] * 100) if b["design_mwh"] else -1
-            bc = GREEN if bh < 0 or bh >= HEALTH_GOOD else (ORANGE if bh >= HEALTH_WORN else RED)
+            bc = _health_color(bh)
             batt_rows += (
                 f'<tr><td>Battery {i}</td><td>{html.escape(b["name"] or "-")}</td>'
                 f'<td>{html.escape(b["serial"] or "-")}</td>'
@@ -1044,13 +1065,13 @@ class App(ctk.CTk):
             self.cap_fcc.configure(text=f"{st.full_charge_mwh:,} mWh")
         h = st.health_pct
         if h >= 0:
-            col = GREEN if h >= HEALTH_GOOD else (ORANGE if h >= HEALTH_WORN else RED)
+            col = _health_color(h)
             self.health_bar.set(min(h, 100) / 100)
             self.health_bar.configure(progress_color=col)
             self.health_lbl.configure(text=f"{h:.0f}%", text_color=col)
             if h < HEALTH_WORN:
                 self._log("fault", f"Battery health {h:.0f}% — critically low, replace battery")
-            elif h < HEALTH_GOOD:
+            elif h < HEALTH_FAIR:
                 self._log("warn", f"Battery health {h:.0f}% — worn ({st.full_charge_mwh:,}/{st.design_mwh:,} mWh)")
             else:
                 self._log("ok", f"Battery health {h:.0f}% ({st.full_charge_mwh:,}/{st.design_mwh:,} mWh)")
@@ -1066,14 +1087,15 @@ class App(ctk.CTk):
             tag = f"Battery {i} ({b['name'] or '?'})"
             if 0 <= bh < HEALTH_WORN:
                 self._log("fault", f"{tag}: health {bh:.0f}% — critically low")
-            elif 0 <= bh < HEALTH_GOOD:
+            elif 0 <= bh < HEALTH_FAIR:
                 self._log("warn", f"{tag}: health {bh:.0f}% — worn")
         if len(per) > 1 and min(per) >= 0 and max(per) - min(per) > 25:
             self._log("warn", f"Battery imbalance: health spread "
                               f"{min(per):.0f}%–{max(per):.0f}% across units")
 
         if len(st.batteries) > 1:
-            desc = f"{len(st.batteries)} batteries detected · {st.manufacturer or st.chemistry}"
+            names = " + ".join(b["name"] or "?" for b in st.batteries)
+            desc = " · ".join(x for x in (names, st.chemistry or st.manufacturer) if x)
             self._log("info", f"{len(st.batteries)} batteries: " +
                               ", ".join(f"{b['name'] or '?'} ({b['full_charge_mwh']:,}/"
                                         f"{b['design_mwh']:,} mWh)" for b in st.batteries))
@@ -1137,6 +1159,8 @@ class App(ctk.CTk):
                 url = data.get("html_url") or \
                     f"https://github.com/{GITHUB_REPO}/releases"
                 self._ui_queue.put(lambda: self._show_update(ver, url))
+            elif ver:
+                self._ui_queue.put(self._show_uptodate)
         except Exception as e:
             self._ui_queue.put(lambda e=e: self._log(
                 "dim", f"Update check failed: {e}"))
@@ -1145,8 +1169,13 @@ class App(ctk.CTk):
                 self._upd_retried = True
                 self._ui_queue.put(lambda: self.after(45_000, self._check_update))
 
+    def _show_uptodate(self):
+        self.update_lbl.configure(text="✓ up to date", text_color=TEAL,
+                                  cursor="arrow")
+
     def _show_update(self, ver: str, url: str):
-        self.update_lbl.configure(text=f"⬇ v{ver} available")
+        self.update_lbl.configure(text=f"⬇ new version: v{ver}",
+                                  text_color=ORANGE, cursor="hand2")
         self.update_lbl.bind("<Button-1>", lambda e: webbrowser.open(url))
         self._log("info", f"Update available: v{ver} (running v{APP_VERSION}) — "
                           "click ⬇ in the title bar to download")
